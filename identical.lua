@@ -127,8 +127,32 @@ local Config = {
     DisableParticles = false,
     UIKeybind = Enum.KeyCode.LeftControl,
     StopKeybind = Enum.KeyCode.End,
-    Notifications = true
+    Notifications = true,
+
+    Bindings = {
+        CombatAura   = { key = "None", show = true },
+        AutoFarm     = { key = "None", show = true },
+        ESPPlayers   = { key = "None", show = true },
+        SpeedEnabled = { key = "None", show = true },
+        Noclip       = { key = "None", show = true },
+        Fullbright   = { key = "None", show = true }
+    }
 }
+
+local BIND_ACTIONS = {
+    { id = "CombatAura",   label = "Kill Aura",  configKey = "CombatAura",   ctrl = "CombatAura" },
+    { id = "AutoFarm",     label = "Auto Farm",  configKey = "AutoFarm",     ctrl = "AutoFarm" },
+    { id = "ESPPlayers",   label = "Player ESP", configKey = "ESPPlayers",   ctrl = "ESPPlayers" },
+    { id = "SpeedEnabled", label = "Speed",      configKey = "SpeedEnabled", ctrl = "SpeedEnabled" },
+    { id = "Noclip",       label = "Noclip",     configKey = "Noclip",       ctrl = "Noclip" },
+    { id = "Fullbright",   label = "Fullbright", configKey = "Fullbright",   ctrl = "Fullbright" }
+}
+
+
+-- Keybind state (used by the rebind UI and the input handler)
+local _keybindListening = nil
+local _swallowNextKey = false
+local hudGui, refreshHud, applyAction, buildHud
 
 local activeConnections = {}
 local espStorage = {}
@@ -221,6 +245,14 @@ local function LoadSavedConfig()
                         elseif typeof(v) == "EnumItem" then
                             Config[k] = v
                         end
+                    elseif k == "Bindings" and type(v) == "table" then
+                        for id, def in pairs(Config.Bindings) do
+                            local saved = v[id]
+                            if type(saved) == "table" then
+                                if type(saved.key) == "string" then def.key = saved.key end
+                                if saved.show ~= nil then def.show = saved.show and true or false end
+                            end
+                        end
                     else
                         Config[k] = v
                     end
@@ -268,10 +300,11 @@ screenGui.Parent = getGuiParent()
 if getgenv then
     getgenv().IdenticalBoogaUnload = function()
         pcall(function() screenGui:Destroy() end)
+        if hudGui then pcall(function() hudGui:Destroy() end) end
     end
 end
 
--- ── Smooth loading ──────────────────────────────────────────────
+-- -- Smooth loading ----------------------------------------------
 local _buildCount = 0
 local _loadingGui = Instance.new("ScreenGui")
 _loadingGui.Name = "Identical_Loading"
@@ -301,28 +334,28 @@ _loadingLabel.Size = UDim2.new(1, -20, 1, 0)
 _loadingLabel.Position = UDim2.new(0, 10, 0, 0)
 _loadingLabel.BackgroundTransparency = 1
 _loadingLabel.Font = Enum.Font.GothamBold
-_loadingLabel.Text = "IDENTICAL — loading..."
+_loadingLabel.Text = "IDENTICAL - loading..."
 _loadingLabel.TextColor3 = Color3.fromRGB(216, 160, 255)
 _loadingLabel.TextSize = 13
 _loadingLabel.TextXAlignment = Enum.TextXAlignment.Left
 _loadingLabel.Parent = _loadingFrame
 
--- Строим интерфейс порциями, чтобы не фризить клиент
+-- Build the UI in chunks so the client does not freeze
 local function maybeYield(label)
     _buildCount = _buildCount + 1
     if _buildCount % 4 == 0 then
-        _loadingLabel.Text = "IDENTICAL — " .. tostring(label or "building") .. " (" .. _buildCount .. ")"
+        _loadingLabel.Text = "IDENTICAL - " .. tostring(label or "building") .. " (" .. _buildCount .. ")"
         task.wait()
     end
 end
 
--- Страховка: если что-то упадёт, оверлей сам исчезнет
+-- Safety: if something errors, the overlay removes itself
 task.delay(20, function()
     if _loadingGui then
         pcall(function() _loadingGui:Destroy() end)
     end
 end)
--- ────────────────────────────────────────────────────────────────
+-- ----------------------------------------------------------------
 
 local notifContainer = Instance.new("Frame")
 notifContainer.Name = "Notifications"
@@ -1607,6 +1640,78 @@ local function createButtonRow(parent, labelText, btnText, descText, callback, i
     return row
 end
 
+local function createKeybindRow(parent, labelText, descText, getKey, setKey, indexSearch)
+    local row = createBaseRow(parent, labelText, descText, indexSearch)
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 110, 0, 24)
+    btn.Position = UDim2.new(1, -110, 0.5, -12)
+    btn.BackgroundColor3 = Colors.ControlBg
+    btn.Font = Enum.Font.GothamBold
+    btn.TextColor3 = Colors.PurplePrimary
+    btn.TextSize = 11
+    btn.BorderSizePixel = 0
+    btn.Parent = row
+
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0, 4)
+    btnCorner.Parent = btn
+
+    local function keyLabel()
+        local v = getKey()
+        if typeof(v) == "EnumItem" then
+            return v.Name
+        elseif type(v) == "string" then
+            return v
+        end
+        return "?"
+    end
+
+    local function reset()
+        btn.Text = keyLabel()
+        btn.TextColor3 = Colors.PurplePrimary
+        btn.BackgroundColor3 = Colors.ControlBg
+    end
+
+    reset()
+
+    btn.MouseEnter:Connect(function()
+        if _keybindListening then return end
+        TweenService:Create(btn, TweenInfo.new(0.15), { BackgroundColor3 = Colors.PurpleDark }):Play()
+    end)
+    btn.MouseLeave:Connect(function()
+        if _keybindListening then return end
+        TweenService:Create(btn, TweenInfo.new(0.15), { BackgroundColor3 = Colors.ControlBg }):Play()
+    end)
+
+    btn.MouseButton1Click:Connect(function()
+        if _keybindListening then return end
+        _keybindListening = {
+            key = configKey,
+            button = {
+                SetKey = function(keyEnum)
+                    setKey(keyEnum)
+                    reset()
+                    AutoSaveConfig()
+                end,
+                Reset = reset,
+            },
+        }
+        btn.Text = "press a key..."
+        btn.TextColor3 = Colors.AccentYellow
+        btn.BackgroundColor3 = Colors.PurpleDark
+    end)
+
+    row.SetKey = function(keyEnum)
+        setKey(keyEnum)
+        reset()
+        AutoSaveConfig()
+    end
+    row.Reset = reset
+
+    return row
+end
+
 createCategoryHeader(tabs.Home, "System Status")
 local homeStatusCard = createCardGroup(tabs.Home)
 local runStatusRow = createInfoRow(homeStatusCard, "Status", "Identical Ready", true)
@@ -1733,6 +1838,7 @@ local function UnloadScript()
     end)
 
     pcall(function() screenGui:Destroy() end)
+    if hudGui then pcall(function() hudGui:Destroy() end) end
     if getgenv then getgenv().IdenticalBoogaUnload = nil end
 end
 
@@ -2013,7 +2119,7 @@ ctrls.FarmType = createDropdownRow(farmCard, "Farm Target", "Select entity type 
         Config.FarmType = v
     end, true)
 ctrls.FarmFilter = createDropdownRow(farmCard, "Resource Focus", "Resource category when farming",
-    { "All", "Wood", "Stone", "Ore", "Crystal", "Fiber" }, Config.FarmFilter, function(v)
+    { "All", "Wood", "Stone", "Ore", "Crystal", "Fiber", "Bloodfruit" }, Config.FarmFilter, function(v)
         Config.FarmFilter = v
     end, true)
 ctrls.FarmRange = createSliderRow(farmCard, "Scan Radius", "Search distance for farm targets", 15, 150, Config.FarmRange,
@@ -2123,6 +2229,35 @@ ctrls.ESPDistance = createSliderRow(espCard, "ESP Distance", "Maximum render dis
             end
         end
     end, true)
+
+createCategoryHeader(tabs.Misc, "Keybinds & On-Screen HUD")
+local keybindCard = createCardGroup(tabs.Misc)
+
+ctrls.UiKeybind = createKeybindRow(keybindCard, "Toggle Menu", "Click, then press a key", function()
+    return Config.UIKeybind
+end, function(keyEnum)
+    Config.UIKeybind = typeof(keyEnum) == "EnumItem" and keyEnum.Name or tostring(keyEnum)
+end, true)
+
+ctrls.StopKeybind = createKeybindRow(keybindCard, "Emergency Stop", "Click, then press a key", function()
+    return Config.StopKeybind
+end, function(keyEnum)
+    Config.StopKeybind = typeof(keyEnum) == "EnumItem" and keyEnum.Name or tostring(keyEnum)
+end, true)
+
+for _, act in ipairs(BIND_ACTIONS) do
+    createKeybindRow(keybindCard, act.label .. " - key", "Click, then press a key", function()
+        return Config.Bindings[act.id].key
+    end, function(keyEnum)
+        Config.Bindings[act.id].key = typeof(keyEnum) == "EnumItem" and keyEnum.Name or tostring(keyEnum)
+    end, true)
+
+    createToggleRow(keybindCard, act.label .. " - on screen", "Show this action as a button on screen",
+        Config.Bindings[act.id].show, function(v)
+            Config.Bindings[act.id].show = v
+            if refreshHud then refreshHud() end
+        end, true)
+end
 
 createCategoryHeader(tabs.Misc, "Movement & Character")
 local miscMoveCard = createCardGroup(tabs.Misc)
@@ -2235,7 +2370,138 @@ ToggleUiVisibility = function()
     end
 end
 
+-- -- On-screen bind HUD -----------------------------------------
+local _hudButtons = {}
+
+applyAction = function(id)
+    local act
+    for _, a in ipairs(BIND_ACTIONS) do
+        if a.id == id then
+            act = a
+            break
+        end
+    end
+    if not act then return end
+
+    local newVal = not Config[act.configKey]
+    Config[act.configKey] = newVal
+
+    local c = ctrls[act.ctrl]
+    if c and c.SetState then
+        pcall(function() c:SetState(newVal) end)
+    end
+
+    pcall(AutoSaveConfig)
+    if refreshHud then refreshHud() end
+end
+
+refreshHud = function()
+    if not hudGui or not hudGui.Parent then return end
+    for _, b in ipairs(_hudButtons) do
+        pcall(function() b:Destroy() end)
+    end
+    _hudButtons = {}
+
+    local list = hudGui:FindFirstChild("Root") and hudGui.Root:FindFirstChild("List")
+    if not list then return end
+
+    for _, a in ipairs(BIND_ACTIONS) do
+        local bind = Config.Bindings[a.id]
+        if bind and bind.show then
+            local isOn = Config[a.configKey] == true
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, 0, 0, 26)
+            btn.BackgroundColor3 = isOn and Color3.fromRGB(72, 45, 107) or Color3.fromRGB(25, 20, 36)
+            btn.BackgroundTransparency = 0.1
+            btn.BorderSizePixel = 0
+            btn.Font = Enum.Font.GothamBold
+            btn.TextSize = 11
+            btn.TextXAlignment = Enum.TextXAlignment.Left
+            btn.Text = string.format("%s  [%s]  %s", a.label, (bind.key == "None") and "-" or bind.key,
+                isOn and "ON" or "OFF")
+            btn.TextColor3 = isOn and Color3.fromRGB(216, 160, 255) or Color3.fromRGB(168, 150, 200)
+            btn.Parent = list
+
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(0, 5)
+            c.Parent = btn
+
+            local p = Instance.new("UIPadding")
+            p.PaddingLeft = UDim.new(0, 10)
+            p.Parent = btn
+
+            btn.MouseButton1Click:Connect(function()
+                if applyAction then applyAction(a.id) end
+            end)
+
+            table.insert(_hudButtons, btn)
+        end
+    end
+end
+
+buildHud = function()
+    hudGui = Instance.new("ScreenGui")
+    hudGui.Name = "Identical_BindHud"
+    hudGui.ResetOnSpawn = false
+    hudGui.IgnoreGuiInset = true
+    hudGui.DisplayOrder = 500
+    hudGui.Parent = getGuiParent()
+
+    local frame = Instance.new("Frame")
+    frame.Name = "Root"
+    frame.Size = UDim2.new(0, 200, 0, 0)
+    frame.Position = UDim2.new(0, 20, 0, 74)
+    frame.AutomaticSize = Enum.AutomaticSize.Y
+    frame.BackgroundTransparency = 1
+    frame.Parent = hudGui
+
+    local list = Instance.new("Frame")
+    list.Name = "List"
+    list.Size = UDim2.new(1, 0, 0, 0)
+    list.AutomaticSize = Enum.AutomaticSize.Y
+    list.BackgroundTransparency = 1
+    list.Parent = frame
+
+    local layout = Instance.new("UIListLayout")
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0, 4)
+    layout.Parent = list
+
+    refreshHud()
+end
+-- ---------------------------------------------------------------
+
+-- Capture the key for rebinding (runs before the main handler)
 table.insert(activeConnections, UserInputService.InputBegan:Connect(function(input, gpe)
+    if _keybindListening then
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            if input.KeyCode == Enum.KeyCode.Escape then
+                _keybindListening.button.Reset()
+            else
+                _keybindListening.button.SetKey(input.KeyCode)
+            end
+        end
+        _keybindListening = nil
+        _swallowNextKey = true
+        return
+    end
+end))
+
+table.insert(activeConnections, UserInputService.InputBegan:Connect(function(input, gpe)
+    if _keybindListening then return end
+    if _swallowNextKey then
+        _swallowNextKey = false
+        return
+    end
+
+    for _, a in ipairs(BIND_ACTIONS) do
+        local bind = Config.Bindings[a.id]
+        if bind and bind.key ~= "None" and input.KeyCode.Name == bind.key then
+            applyAction(a.id)
+            return
+        end
+    end
+
     if input.KeyCode == Enum.KeyCode.LeftControl or input.KeyCode == Enum.KeyCode.RightControl or input.KeyCode == Config.UIKeybind or (typeof(Config.UIKeybind) == "string" and input.KeyCode.Name == Config.UIKeybind) then
         ToggleUiVisibility()
         return
@@ -3012,6 +3278,9 @@ table.insert(activeConnections, RunService.Heartbeat:Connect(function(dt)
                             isMatch = n:find("ore") or n:find("iron") or n:find("gold")
                         elseif Config.FarmFilter == "Crystal" then
                             isMatch = n:find("crystal")
+                        elseif Config.FarmFilter == "Bloodfruit" then
+                            isMatch = n:find("bloodfruit") or n:find("blood fruit") or
+                                (n:find("blood") and (n:find("fruit") or n:find("tree") or n:find("bush")))
                         end
 
                         if isMatch then
@@ -3368,4 +3637,5 @@ LocalPlayer.Idled:Connect(function()
 end)
 
 pcall(function() _loadingGui:Destroy() end)
+pcall(function() if buildHud then buildHud() end end)
 SendNotification("Identical", "Loaded! Press Left-CTRL to toggle.", 3)
