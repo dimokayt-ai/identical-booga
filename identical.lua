@@ -136,7 +136,10 @@ local Config = {
         SpeedEnabled = { key = "None", show = true },
         Noclip       = { key = "None", show = true },
         Fullbright   = { key = "None", show = true }
-    }
+    },
+
+    BindHudX = 20,
+    BindHudY = 74
 }
 
 local BIND_ACTIONS = {
@@ -2450,10 +2453,37 @@ buildHud = function()
     local frame = Instance.new("Frame")
     frame.Name = "Root"
     frame.Size = UDim2.new(0, 200, 0, 0)
-    frame.Position = UDim2.new(0, 20, 0, 74)
+    frame.Position = UDim2.new(0, Config.BindHudX or 20, 0, Config.BindHudY or 74)
     frame.AutomaticSize = Enum.AutomaticSize.Y
     frame.BackgroundTransparency = 1
     frame.Parent = hudGui
+
+    local rootLayout = Instance.new("UIListLayout")
+    rootLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    rootLayout.Padding = UDim.new(0, 0)
+    rootLayout.Parent = frame
+
+    local handle = Instance.new("TextButton")
+    handle.Name = "DragHandle"
+    handle.Size = UDim2.new(1, 0, 0, 18)
+    handle.BackgroundColor3 = Color3.fromRGB(25, 20, 36)
+    handle.BackgroundTransparency = 0.2
+    handle.BorderSizePixel = 0
+    handle.AutoButtonColor = false
+    handle.Font = Enum.Font.GothamBold
+    handle.TextSize = 10
+    handle.TextColor3 = Color3.fromRGB(147, 112, 196)
+    handle.Text = "BINDS  :::  drag to move"
+    handle.TextXAlignment = Enum.TextXAlignment.Left
+    handle.Parent = frame
+
+    local handleCorner = Instance.new("UICorner")
+    handleCorner.CornerRadius = UDim.new(0, 5)
+    handleCorner.Parent = handle
+
+    local handlePad = Instance.new("UIPadding")
+    handlePad.PaddingLeft = UDim.new(0, 8)
+    handlePad.Parent = handle
 
     local list = Instance.new("Frame")
     list.Name = "List"
@@ -2466,6 +2496,33 @@ buildHud = function()
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Padding = UDim.new(0, 4)
     layout.Parent = list
+
+    local dragging = false
+    local dragStart, startPos
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    Config.BindHudX = frame.Position.X.Offset
+                    Config.BindHudY = frame.Position.Y.Offset
+                    pcall(AutoSaveConfig)
+                end
+            end)
+        end
+    end)
+
+    table.insert(activeConnections, UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y)
+        end
+    end))
 
     refreshHud()
 end
