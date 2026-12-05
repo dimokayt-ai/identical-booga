@@ -2997,6 +2997,62 @@ local function forEachResource(callback)
     end
 end
 
+local function tryAutoHeal(hum)
+    pcall(function()
+        local events = RS:FindFirstChild("Events")
+        local useBagItem = events and events:FindFirstChild("UseBagItem")
+        local consume = events and events:FindFirstChild("Consume")
+
+        local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+        local bag = playerGui and playerGui:FindFirstChild("MainGui") and
+            playerGui.MainGui:FindFirstChild("Panels") and
+            playerGui.MainGui.Panels:FindFirstChild("Bag")
+
+        local wanted = tostring(Config.HealFood):lower()
+        local foodName = tostring(Config.HealFood)
+        local foodLabel = nil
+        if bag and wanted ~= "" then
+            for _, item in ipairs(bag:GetDescendants()) do
+                if item:IsA("TextLabel") and item.Name == "ItemName" then
+                    local text = item.Text or ""
+                    if text:lower():find(wanted, 1, true) then
+                        foodLabel = item
+                        foodName = text
+                        break
+                    end
+                end
+            end
+        end
+
+        local slotIndex = foodLabel and foodLabel.Parent and tonumber(foodLabel.Parent.Name)
+        local healed = false
+
+        if useBagItem and slotIndex then
+            healed = pcall(function() useBagItem:FireServer(slotIndex) end)
+        end
+        if not healed and useBagItem then
+            healed = pcall(function() useBagItem:FireServer(foodName) end)
+        end
+        if not healed and consume then
+            healed = pcall(function() consume:FireServer(foodName) end)
+        end
+
+        if not healed and hum and wanted ~= "" then
+            local backpack = LocalPlayer:FindFirstChild("Backpack")
+            if backpack then
+                for _, tool in ipairs(backpack:GetChildren()) do
+                    if tool:IsA("Tool") and tool.Name:lower():find(wanted, 1, true) then
+                        pcall(function() hum:EquipTool(tool) end)
+                        pcall(function() tool:Activate() end)
+                        healed = true
+                        break
+                    end
+                end
+            end
+        end
+    end)
+end
+
 local lastCombatTime = 0
 local lastResourceTime = 0
 local lastCritterTime = 0
@@ -3160,11 +3216,7 @@ table.insert(activeConnections, RunService.Heartbeat:Connect(function(dt)
     end
 
     if Config.AutoHeal and hum and (hum.Health / hum.MaxHealth * 100) <= Config.HealThreshold and (now - lastHealTime >= 0.4) then
-        if RemoteConsume then
-            RemoteConsume:FireServer(Config.HealFood)
-        elseif RemoteUseBagItem then
-            RemoteUseBagItem:FireServer(Config.HealFood)
-        end
+        tryAutoHeal(hum)
         lastHealTime = now
     end
 
